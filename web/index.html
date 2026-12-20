@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Travel Receipt AI</title>
+<style>
+  :root { --bg:#F5F1E8; --ink:#161412; --muted:#7A6F63; --line:#E5DDCC; --accent:#C2410C;
+          --soft:#FDEDD8; --ok:#3F6B3A; --warn:#92400E; --err:#B91C1C; --surface:#FFFCF5; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  header { display:flex; justify-content:space-between; align-items:center; padding:18px 32px; border-bottom:1px solid var(--line); }
+  h1 { margin:0; font:italic 600 26px Georgia, serif; }
+  .sub { color:var(--muted); font-size:12px; }
+  main { display:grid; grid-template-columns:320px 1fr; min-height:calc(100vh - 72px); }
+  aside { border-right:1px solid var(--line); padding:20px; display:flex; flex-direction:column; gap:18px; }
+  section { padding:20px 32px; }
+  .label { font-size:11px; letter-spacing:.14em; text-transform:uppercase; color:var(--muted); margin-bottom:8px; }
+  button { font:inherit; cursor:pointer; border:none; border-radius:999px; padding:8px 16px; background:var(--ink); color:var(--bg); }
+  button.ghost { background:transparent; color:var(--muted); border:1px solid var(--line); padding:4px 10px; font-size:12px; }
+  button:disabled { background:var(--line); color:var(--muted); cursor:not-allowed; }
+  input, select { font:inherit; width:100%; padding:7px 9px; border:1px solid var(--line); border-radius:8px; background:var(--surface); }
+  .trip { padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:var(--surface); cursor:pointer; margin-bottom:6px; }
+  .trip.active { background:var(--ink); color:var(--bg); border-color:var(--ink); }
+  .drop { border:1.5px dashed #C9BEA8; border-radius:14px; padding:22px; text-align:center; background:var(--surface); cursor:pointer; }
+  .drop.over { border-color:var(--accent); background:var(--soft); }
+  table { width:100%; border-collapse:collapse; background:var(--surface); border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  th, td { padding:8px 10px; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; }
+  th { background:#EFE8D8; font-size:12px; font-weight:600; }
+  td input, td select { padding:4px 6px; }
+  .pill { display:inline-block; font-size:11px; padding:2px 8px; border-radius:999px; }
+  .auto_approve { background:#E3EFE0; color:var(--ok); }
+  .needs_reason { background:#FEF3C7; color:var(--warn); }
+  .needs_review { background:#FDE2E2; color:var(--err); }
+  .why { color:var(--muted); font-size:11px; margin-top:3px; }
+  .err { color:var(--err); font-size:12px; }
+  .empty { color:var(--muted); padding:40px; text-align:center; }
+  #toast { position:fixed; right:24px; bottom:24px; background:var(--ink); color:var(--bg); padding:10px 18px; border-radius:999px; display:none; }
+</style>
+</head>
+<body>
+<header>
+  <div><h1>Travel Receipt AI</h1><div class="sub">Receipt photos to a checked expense report, with a vision-language model</div></div>
+  <button id="export" disabled>Download .xlsx</button>
+</header>
+<main>
+  <aside>
+    <div>
+      <div class="label">Trips</div>
+      <div id="trips"></div>
+      <form id="tripForm" style="display:grid; gap:6px; margin-top:8px">
+        <input name="name" placeholder="New trip name" required>
+        <input name="destination" placeholder="Destination">
+        <div style="display:flex; gap:6px"><input name="start_date" type="date"><input name="end_date" type="date"></div>
+        <button>Add trip</button>
+      </form>
+    </div>
+    <div>
+      <div class="label">Upload receipts</div>
+      <label class="drop" id="drop">Drop images or click<br><span class="sub">Several at once is fine</span>
+        <input id="file" type="file" accept="image/*" multiple hidden>
+      </label>
+      <div id="busy" class="sub" style="margin-top:6px"></div>
+    </div>
+    <div>
+      <div class="label">Totals</div>
+      <div id="totals" class="sub">-</div>
+    </div>
+  </aside>
+  <section>
+    <div id="list" class="empty">Add a trip, then upload receipt photos.</div>
+  </section>
+</main>
+<div id="toast"></div>
+<script>
+const CATS = ["meal","transport","lodging","entertainment","supplies","other"];
+let trips = [], current = null, receipts = [];
+const $ = (id) => document.getElementById(id);
+const api = async (path, opts = {}) => {
+  const r = await fetch(path, opts);
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+  return r.status === 204 ? null : r.json();
+};
+const toast = (m) => { const t = $("toast"); t.textContent = m; t.style.display = "block"; setTimeout(() => t.style.display = "none", 2500); };
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+async function loadTrips() {
+  trips = await api("/api/trips");
+  if (!current && trips.length) current = trips[0].id;
+  $("trips").innerHTML = trips.map(t => `<div class="trip ${t.id === current ? "active" : ""}" data-id="${t.id}">
+    <b>${esc(t.name)}</b><div class="sub" style="color:inherit;opacity:.7">${esc(t.destination)} ${esc(t.start_date || "")}</div></div>`).join("");
+  document.querySelectorAll(".trip").forEach(el => el.onclick = () => { current = el.dataset.id; loadTrips(); });
+  await loadReceipts();
+}
+
+async function loadReceipts() {
+  receipts = current ? await api(`/api/trips/${current}/receipts`) : [];
+  render();
+}
+
+function render() {
+  $("export").disabled = !receipts.some(r => r.status === "done");
+  const totals = {};
+  receipts.filter(r => r.status === "done" && r.receipt.amount != null).forEach(r => {
+    totals[r.receipt.currency || "?"] = (totals[r.receipt.currency || "?"] || 0) + r.receipt.amount;
+  });
+  $("totals").innerHTML = Object.entries(totals).map(([c, v]) => `${v.toLocaleString(undefined, {minimumFractionDigits: 2})} ${c}`).join("<br>") || "-";
+  if (!current) return;
+  if (!receipts.length) { $("list").className = "empty"; $("list").textContent = "No receipts yet. Upload photos on the left."; return; }
+  $("list").className = "";
+  $("list").innerHTML = `<table><tr><th>File</th><th>Date</th><th>Merchant</th><th>Category</th><th>Amount</th><th>Cur.</th><th>Policy</th><th></th></tr>
+    ${receipts.map(row).join("")}</table>`;
+  document.querySelectorAll("[data-edit]").forEach(el => el.onchange = () => save(el.dataset.edit, el.name, el.value));
+  document.querySelectorAll("[data-del]").forEach(el => el.onclick = () => del(el.dataset.del));
+}
+
+function row(r) {
+  const x = r.receipt, p = r.policy;
+  if (r.status === "error") return `<tr><td>${esc(r.file_name)}<div class="err">${esc(r.error)}</div></td>
+    <td colspan="6"><button class="ghost" onclick="save('${r.id}','merchant','')">Enter manually</button></td>
+    <td><button class="ghost" data-del="${r.id}">Delete</button></td></tr>`;
+  const inp = (name, val, type = "text") => `<input data-edit="${r.id}" name="${name}" type="${type}" value="${esc(val)}">`;
+  return `<tr><td>${esc(r.file_name)}<div class="why">${esc(x.notes)}</div></td>
+    <td>${inp("date", x.date, "date")}</td><td>${inp("merchant", x.merchant)}</td>
+    <td><select data-edit="${r.id}" name="category">${CATS.map(c => `<option ${c === x.category ? "selected" : ""}>${c}</option>`).join("")}</select></td>
+    <td>${inp("amount", x.amount ?? "", "number")}</td><td>${inp("currency", x.currency)}</td>
+    <td><span class="pill ${p.outcome}">${p.outcome.replace("_", " ")}</span>${p.reasons.map(w => `<div class="why">${esc(w)}</div>`).join("")}</td>
+    <td><button class="ghost" data-del="${r.id}">Delete</button></td></tr>`;
+}
+
+async function save(id, field, value) {
+  const patch = {[field]: field === "amount" ? (value === "" ? null : Number(value)) : value};
+  const updated = await api(`/api/receipts/${id}`, {method: "PATCH", headers: {"Content-Type": "application/json"}, body: JSON.stringify(patch)});
+  receipts = receipts.map(r => r.id === id ? updated : r); render();
+}
+async function del(id) { await api(`/api/receipts/${id}`, {method: "DELETE"}); await loadReceipts(); }
+
+async function upload(files) {
+  if (!current) return toast("Add a trip first");
+  const fd = new FormData(); [...files].forEach(f => fd.append("files", f));
+  $("busy").textContent = `Reading ${files.length} receipt(s)...`;
+  try { await api(`/api/trips/${current}/receipts`, {method: "POST", body: fd}); }
+  catch (e) { toast(e.message); }
+  $("busy").textContent = ""; await loadReceipts();
+}
+
+$("file").onchange = (e) => { upload(e.target.files); e.target.value = ""; };
+const drop = $("drop");
+drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
+drop.ondragleave = () => drop.classList.remove("over");
+drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove("over"); upload(e.dataTransfer.files); };
+$("tripForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const body = Object.fromEntries(new FormData(e.target)); Object.keys(body).forEach(k => body[k] === "" && delete body[k]);
+  const t = await api("/api/trips", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  current = t.id; e.target.reset(); loadTrips();
+};
+$("export").onclick = () => { location.href = `/api/trips/${current}/export.xlsx`; };
+loadTrips();
+</script>
+</body>
+</html>
